@@ -44,11 +44,39 @@ export function createRoverRun(planet) {
       hazards.push({ x: 350 + rng() * 1900, w: 120 + rng() * 80 });
     }
   }
+  // Surface props: the landmarks that make a world read as a place —
+  // crystal spires, ice shards, ruins, vents, trees, rocks, dealt out by
+  // planet type and kept clear of the hazard pools.
+  const PROP_KINDS = {
+    lava: ['vent', 'rock'], volcanic: ['vent', 'rock'],
+    ice: ['iceshard', 'rock'], tundra: ['iceshard', 'rock'],
+    crystal: ['crystal', 'rock'], jungle: ['tree', 'rock'],
+    swamp: ['tree', 'rock'], desert: ['rock', 'ruin'],
+    derelict: ['ruin', 'rock'], barren: ['rock', 'ruin'],
+    ocean: ['rock', 'tree'], gas: ['rock', 'ruin'],
+  };
+  const propKinds = PROP_KINDS[planet.type] || ['rock'];
+  const props = [];
+  const propCount = 12 + Math.floor(rng() * 5);
+  for (let i = 0; i < propCount; i += 1) {
+    let px = 150 + rng() * 2300;
+    for (const hz of hazards) {
+      if (px > hz.x - 40 && px < hz.x + hz.w + 40) px += 220;
+    }
+    props.push({
+      x: Math.min(px, 2520),
+      kind: propKinds[Math.floor(rng() * propKinds.length)],
+      scale: 0.7 + rng() * 0.9,
+      variant: Math.floor(rng() * 3),
+    });
+  }
+  props.sort((a, b) => a.x - b.x);
   return {
     planet,
     terrain: points,
     nodes,
     hazards,
+    props,
     x: 120, y: 0, vx: 0, vy: 0,
     onGround: true,
     hull: 100,
@@ -91,6 +119,15 @@ export function updateRover(run, input, dt) {
     run.onGround = true;
   } else if (run.y < ground - 2) {
     run.onGround = false;
+  }
+
+  // Driving on the ground kicks up a dust trail behind the wheels.
+  if (run.onGround && Math.abs(run.vx) > 60 && Math.random() < 0.6) {
+    run.particles.push({
+      x: run.x - Math.sign(run.vx) * 14, y: run.y + 6,
+      vx: -run.vx * 0.25 + (Math.random() - 0.5) * 40, vy: -Math.random() * 50,
+      life: 0.4, max: 0.4,
+    });
   }
 
   // Collect nodes on contact.

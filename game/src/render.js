@@ -4,6 +4,8 @@
 import { VIEW_W, VIEW_H, PALETTE, PLANET_TYPES } from './config.js';
 import { planetPosition, countSurveyed, jumpFuelCost } from './world.js';
 import { maxFuel, scanRange } from './ship.js';
+import { contractProgress } from './scan.js';
+import { mulberry32 } from './rng.js';
 import { registerButton } from './input.js';
 
 function rr(ctx, x, y, w, h, r) {
@@ -166,9 +168,11 @@ export function drawShip(ctx, x, y, angle, thrusting, time) {
   ctx.restore();
 }
 
-function drawRover(ctx, x, y, vx, time) {
+function drawRover(ctx, x, y, vx, time, scale) {
+  const s = scale || 1;
   ctx.save();
-  ctx.translate(x, y);
+  ctx.translate(x, y - (s - 1) * 8);
+  ctx.scale(s, s);
   const bob = Math.sin(time * 10) * Math.min(2, Math.abs(vx) / 120);
   ctx.translate(0, -bob);
   ctx.fillStyle = '#c8d4e4';
@@ -189,6 +193,12 @@ function drawRover(ctx, x, y, vx, time) {
 function drawHud(ctx, game, input) {
   const ship = game.ship;
   const survey = countSurveyed(game.sector);
+  // DISCOVERED counts unique worlds touched — scanned OR landed — so it
+  // never disagrees with SURVEY %, which counts the scanned share.
+  let discovered = 0;
+  for (const sys of game.sector.systems) {
+    for (const p of sys.planets) if (p.scanned || p.landed) discovered += 1;
+  }
   ctx.fillStyle = 'rgba(5, 8, 16, 0.72)';
   ctx.fillRect(0, 0, VIEW_W, 52);
   ctx.strokeStyle = 'rgba(111, 214, 255, 0.2)';
@@ -213,7 +223,7 @@ function drawHud(ctx, game, input) {
     ['ORE', `${ship.ore}`, PALETTE.emberSoft],
     ['DATA', `${ship.data}`, PALETTE.cyan],
     ['RELICS', `${ship.relics}`, PALETTE.violet],
-    ['DISCOVERED', `${survey.scanned + survey.landed} / ${survey.total}`, PALETTE.green],
+    ['DISCOVERED', `${discovered} / ${survey.total}`, PALETTE.green],
   ];
   let sx = 520;
   for (const [label, value, color] of stats) {
@@ -232,7 +242,7 @@ function drawHud(ctx, game, input) {
     ? 'Click a system to jump (fuel shown)  ·  [C] contracts  [B] upgrades  [J] log'
     : game.screen === 'surface'
       ? 'A / D drive  ·  Space jump  ·  collect nodes, avoid lava  ·  [X] return to orbit'
-      : 'WASD / arrows thrust — drift is real  ·  [E] scan  ·  [L] land  ·  [M] star map  ·  [C] contracts  [B] upgrades  [J] log';
+      : 'WASD / arrows thrust · [E] scan · [L] land · [M] map · [C] contracts · [B] upgrades · [J] log';
   text(ctx, hints, 16, VIEW_H - 15, 12, PALETTE.dim, 'left', 500);
   text(ctx, game.screen === 'fly' ? `nearest: ${game.nearestPlanet ? game.nearestPlanet.name : '—'}` : '', VIEW_W - 16, VIEW_H - 15, 12, PALETTE.cyan, 'right', 600);
 
@@ -274,7 +284,7 @@ function drawLogPanel(ctx, game, input) {
 }
 
 function drawContractsPanel(ctx, game, input) {
-  const x = VIEW_W - 460, y = 64, w = 444, h = 520;
+  const x = VIEW_W - 460, y = 64, w = 444, h = 568;
   panel(ctx, x, y, w, h, 'GUILD CONTRACTS');
   let cy = y + 56;
   for (const c of game.survey.contracts) {
@@ -283,21 +293,40 @@ function drawContractsPanel(ctx, game, input) {
     text(ctx, c.name, x + 16, cy, 14, PALETTE.text, 'left', 700);
     text(ctx, status, x + w - 16, cy, 11, color, 'right', 800);
     text(ctx, `${c.giver}  ·  pays ${c.pay} cr`, x + 16, cy + 17, 11, PALETTE.dim, 'left', 500);
-    // Description wraps to two lines at most.
-    const words = c.desc.split(' ');
-    let line = '';
-    let lineY = cy + 33;
-    for (const word of words) {
-      if (ctx.measureText(`${line} ${word}`).width > w - 130 && line) {
-        text(ctx, line, x + 16, lineY, 12, PALETTE.dim, 'left', 500);
-        line = word; lineY += 14;
-        if (lineY > cy + 47) break;
-      } else line = line ? `${line} ${word}` : word;
+    // Progress counter for work under way, judged by the same measures
+    // the contract itself checks — the board shows the depth it has.
+    if (c.accepted && !c.done && !c.paid) {
+      const prog = contractProgress(game.survey, game.sector, c, game.ship);
+      text(ctx, `${prog.current} / ${prog.need}`, x + w - 16, cy + 17, 11, PALETTE.cyan, 'right', 700);
     }
-    if (line && lineY <= cy + 47) text(ctx, line, x + 16, lineY, 12, PALETTE.dim, 'left', 500);
+    // Description wraps against the width really left beside the row's
+    // button, clamped to two lines with an ellipsis — never overprinting
+    // the next contract's title.
+    const hasButton = !c.accepted || (c.done && !c.paid);
+    const wrapW = w - 32 - (hasButton ? 108 : 0);
+    ctx.font = '500 12px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+    const lines = [];
+    let line = '';
+    for (const word of c.desc.split(' ')) {
+      const trial = line ? `${line} ${word}` : word;
+      if (ctx.measureText(trial).width > wrapW && line) {
+        lines.push(line);
+        line = word;
+      } else line = trial;
+    }
+    if (line) lines.push(line);
+    if (lines.length > 2) {
+      lines.length = 2;
+      let tail = lines[1];
+      while (tail && ctx.measureText(`${tail}…`).width > wrapW) {
+        tail = tail.split(' ').slice(0, -1).join(' ');
+      }
+      lines[1] = `${tail}…`;
+    }
+    lines.forEach((l, i) => text(ctx, l, x + 16, cy + 33 + i * 14, 12, PALETTE.dim, 'left', 500));
     if (!c.accepted) drawButton(ctx, input, x + w - 96, cy + 8, 80, 26, 'ACCEPT', { type: 'acceptContract', id: c.id }, { small: true });
     else if (c.done && !c.paid) drawButton(ctx, input, x + w - 96, cy + 8, 80, 26, 'COLLECT', { type: 'collectContract', id: c.id }, { small: true, accent: true });
-    cy += 56;
+    cy += 58;
     if (cy > y + h - 60) break;
   }
   drawButton(ctx, input, x + w - 96, y + h - 40, 80, 28, 'CLOSE', { type: 'closePanel' }, { small: true });
@@ -474,6 +503,127 @@ function drawFlyView(ctx, game, input) {
   }
 }
 
+function hexToRgba(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function surfY(run, wx) {
+  const idx = Math.max(0, Math.min(run.terrain.length - 1, Math.floor(wx / 16)));
+  return ROVER_GROUND + run.terrain[idx];
+}
+
+// The neighbour world in a surface sky: a shaded, banded disc with a
+// terminator and a ring — a planet, not a blob. Sits clear of the HUD.
+function drawSkyPlanet(ctx, x, y, r, look) {
+  // Ring, back half.
+  ctx.strokeStyle = 'rgba(223, 233, 245, 0.30)';
+  ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.ellipse(x, y, r * 1.6, r * 0.36, -0.3, Math.PI, Math.PI * 2); ctx.stroke();
+  // Disc with a lit upper-left face.
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+  g.addColorStop(0, look.bands[0]);
+  g.addColorStop(0.55, look.base);
+  g.addColorStop(1, '#05070c');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip();
+  ctx.globalAlpha = 0.45;
+  for (let i = 0; i < 3; i += 1) {
+    ctx.fillStyle = look.bands[i % look.bands.length];
+    const by = y - r + ((i + 0.5) / 3) * r * 2;
+    ctx.fillRect(x - r, by - r * 0.12, r * 2, r * 0.24);
+  }
+  ctx.restore();
+  // Terminator: the lower-right falls away into shadow.
+  const term = ctx.createRadialGradient(x + r * 0.55, y + r * 0.5, r * 0.2, x + r * 0.3, y + r * 0.3, r * 1.5);
+  term.addColorStop(0, 'rgba(0,0,0,0.55)');
+  term.addColorStop(0.6, 'rgba(0,0,0,0.18)');
+  term.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = term;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  // Ring, front half.
+  ctx.strokeStyle = 'rgba(223, 233, 245, 0.45)';
+  ctx.beginPath(); ctx.ellipse(x, y, r * 1.6, r * 0.36, -0.3, 0, Math.PI); ctx.stroke();
+}
+
+// A distant hill silhouette: seeded sine ridges scrolling at a fraction
+// of the camera, so the surface has depth behind the rover's own ground.
+function drawHills(ctx, seed, parallax, baseY, amp, camX, color, alpha) {
+  const rng = mulberry32(seed);
+  const ph1 = rng() * 10;
+  const ph2 = rng() * 10;
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, VIEW_H);
+  for (let sx = 0; sx <= VIEW_W; sx += 16) {
+    const wx = sx + camX * parallax;
+    const hgt = Math.sin(wx * 0.004 + ph1) * amp * 0.6 + Math.sin(wx * 0.0113 + ph2) * amp * 0.4;
+    ctx.lineTo(sx, baseY + hgt);
+  }
+  ctx.lineTo(VIEW_W, VIEW_H);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+// One surface landmark, drawn standing on the ground line at (x, y).
+function drawProp(ctx, prop, x, y, time) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(prop.scale, prop.scale);
+  if (prop.kind === 'rock') {
+    ctx.fillStyle = '#767d88';
+    ctx.beginPath();
+    ctx.moveTo(-15, 0); ctx.lineTo(-7, -11); ctx.lineTo(3, -14); ctx.lineTo(13, -5); ctx.lineTo(15, 0);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.moveTo(3, -14); ctx.lineTo(13, -5); ctx.lineTo(15, 0); ctx.lineTo(2, 0);
+    ctx.closePath(); ctx.fill();
+  } else if (prop.kind === 'crystal') {
+    ctx.fillStyle = '#b79cff';
+    ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-3, -30); ctx.lineTo(3, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e0c8ff';
+    ctx.beginPath(); ctx.moveTo(2, 0); ctx.lineTo(8, -18); ctx.lineTo(13, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(183, 156, 255, 0.35)';
+    ctx.beginPath(); ctx.arc(0, -12, 16, 0, Math.PI * 2); ctx.fill();
+  } else if (prop.kind === 'iceshard') {
+    ctx.fillStyle = '#cfe8f5';
+    ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-2, -26); ctx.lineTo(4, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#f2f9fd';
+    ctx.beginPath(); ctx.moveTo(3, 0); ctx.lineTo(9, -15); ctx.lineTo(13, 0); ctx.closePath(); ctx.fill();
+  } else if (prop.kind === 'ruin') {
+    ctx.fillStyle = '#8a8178';
+    ctx.fillRect(-15, -26, 7, 26);
+    ctx.fillRect(9, -20, 7, 20);
+    ctx.fillRect(-17, -32, 36, 7);
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(-15, -26, 7, 4);
+    ctx.fillRect(-2, -32, 3, 7);
+  } else if (prop.kind === 'vent') {
+    ctx.fillStyle = '#3a3230';
+    ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(0, -19); ctx.lineTo(13, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff7a3d';
+    ctx.beginPath(); ctx.ellipse(0, -17, 4, 2, 0, 0, Math.PI * 2); ctx.fill();
+    const rise = (time * 16 + prop.variant * 13) % 26;
+    ctx.globalAlpha = 0.30 * (1 - rise / 26);
+    ctx.fillStyle = '#c8ccd4';
+    ctx.beginPath(); ctx.arc(prop.variant * 3 - 3, -24 - rise, 5 + rise * 0.25, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+  } else if (prop.kind === 'tree') {
+    ctx.fillStyle = '#4a3421';
+    ctx.fillRect(-2, -15, 5, 15);
+    ctx.fillStyle = '#2fae5f';
+    ctx.beginPath(); ctx.arc(-6, -20, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(6, -24, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#176b34';
+    ctx.beginPath(); ctx.arc(0, -14, 8, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawSurfaceView(ctx, game, input) {
   const run = game.roverRun;
   const p = run.planet;
@@ -485,13 +635,18 @@ function drawSurfaceView(ctx, game, input) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   drawStarfield(ctx, game.stars, run.x * 0.2, 0, game.time);
-  // A ringed neighbour world hangs in the sky.
-  ctx.fillStyle = look.bands[1];
-  ctx.beginPath(); ctx.arc(1020, 110, 46, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = 'rgba(223, 233, 245, 0.4)';
-  ctx.beginPath(); ctx.ellipse(1020, 110, 74, 16, -0.3, 0, Math.PI * 2); ctx.stroke();
-
   const camX = Math.max(0, Math.min(run.width - VIEW_W, run.x - VIEW_W / 2));
+  // A ringed neighbour world hangs in the sky, clear of the HUD bands.
+  drawSkyPlanet(ctx, 1000, 168, 54, look);
+  // Horizon glow: the sky warms where it meets the ground.
+  const glow = ctx.createRadialGradient(VIEW_W / 2, ROVER_GROUND, 60, VIEW_W / 2, ROVER_GROUND, 720);
+  glow.addColorStop(0, hexToRgba(look.bands[0], 0.20));
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 180, VIEW_W, VIEW_H - 180);
+  // Parallax hill layers behind the rover's ground.
+  drawHills(ctx, p.terrainSeed + 5, 0.25, 452, 58, camX, look.ground, 0.38);
+  drawHills(ctx, p.terrainSeed + 9, 0.5, 506, 44, camX, look.ground, 0.62);
   // Terrain polygon.
   ctx.fillStyle = look.ground;
   ctx.beginPath();
@@ -511,22 +666,36 @@ function drawSurfaceView(ctx, game, input) {
     const idx = Math.max(0, Math.min(run.terrain.length - 1, Math.floor(((i * 173) % run.width) / 16)));
     ctx.fillRect(wx, ROVER_GROUND + run.terrain[idx] + 8, 5, 3);
   }
-  // Lava hazard pools.
+  // Surface props: landmarks standing on the ground line.
+  for (const prop of run.props || []) {
+    const px = prop.x - camX;
+    if (px < -60 || px > VIEW_W + 60) continue;
+    drawProp(ctx, prop, px, surfY(run, prop.x), game.time);
+  }
+  // Lava hazard pools, seated on the terrain height at the pool's centre.
   for (const hz of run.hazards) {
     const hx = hz.x - camX;
     if (hx + hz.w < 0 || hx > VIEW_W) continue;
-    const gy = ROVER_GROUND + run.terrain[Math.floor(hz.x / 16)];
+    const gy = surfY(run, hz.x + hz.w / 2);
     ctx.fillStyle = '#ff5a1f';
     ctx.beginPath(); ctx.ellipse(hx + hz.w / 2, gy + 4, hz.w / 2, 10, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#ffd166';
     ctx.beginPath(); ctx.ellipse(hx + hz.w / 2, gy + 2, hz.w / 3, 5, 0, 0, Math.PI * 2); ctx.fill();
   }
-  // Nodes: ore (ember diamonds), data (cyan squares), relic/beacon (gold).
+  // Nodes: ore (ember diamonds), data (cyan squares), relic/beacon (gold)
+  // — each with a glow halo and a floating label, so a frame names them.
   for (const node of run.nodes) {
     if (node.taken) continue;
     const nx = node.x - camX;
     if (nx < -20 || nx > VIEW_W + 20) continue;
-    const ny = ROVER_GROUND + run.terrain[Math.floor(node.x / 16)] - 26 + Math.sin(game.time * 2 + node.bob) * 3;
+    const ny = surfY(run, node.x) - 26 + Math.sin(game.time * 2 + node.bob) * 3;
+    const haloRgb = node.kind === 'ore' ? '255,138,61' : node.kind === 'data' ? '111,214,255' : '255,209,102';
+    const pulse = 0.26 + 0.10 * Math.sin(game.time * 3 + node.bob);
+    const halo = ctx.createRadialGradient(nx, ny, 2, nx, ny, 24);
+    halo.addColorStop(0, `rgba(${haloRgb},${pulse})`);
+    halo.addColorStop(1, `rgba(${haloRgb},0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(nx, ny, 24, 0, Math.PI * 2); ctx.fill();
     if (node.kind === 'ore') {
       ctx.fillStyle = PALETTE.ember;
       ctx.save(); ctx.translate(nx, ny); ctx.rotate(Math.PI / 4); ctx.fillRect(-7, -7, 14, 14); ctx.restore();
@@ -536,9 +705,18 @@ function drawSurfaceView(ctx, game, input) {
     } else {
       ctx.fillStyle = PALETTE.gold;
       ctx.beginPath(); ctx.arc(nx, ny, 11, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#3a2a00';
       text(ctx, '◆', nx, ny + 1, 12, '#3a2a00', 'center', 800);
     }
+    const label = node.kind === 'ore' ? 'ORE' : node.kind === 'data' ? 'DATA' : node.kind === 'beacon' ? 'BEACON' : 'RELIC';
+    const labelColor = node.kind === 'ore' ? PALETTE.emberSoft : node.kind === 'data' ? PALETTE.cyan : PALETTE.gold;
+    ctx.font = '800 10px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.strokeStyle = 'rgba(3, 5, 10, 0.85)';
+    ctx.lineWidth = 3;
+    ctx.strokeText(label, nx, ny - 24);
+    ctx.fillStyle = labelColor;
+    ctx.fillText(label, nx, ny - 24);
   }
   // Rover + dust.
   const rx = run.x - camX;
@@ -549,7 +727,7 @@ function drawSurfaceView(ctx, game, input) {
     ctx.fillRect(pt.x - camX, pt.y, 3, 3);
   }
   ctx.globalAlpha = 1;
-  drawRover(ctx, rx, ry, run.vx, game.time);
+  drawRover(ctx, rx, ry, run.vx, game.time, 1.35);
 
   // Surface HUD strip.
   ctx.fillStyle = 'rgba(5, 8, 16, 0.72)';

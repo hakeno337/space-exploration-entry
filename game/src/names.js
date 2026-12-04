@@ -49,35 +49,57 @@ export const CONTRACT_DEFS = [
   { id: 'c8', name: 'Beacon Seeker', giver: 'The Old Cartographer', desc: 'Recover the first Beacon Shard.', goal: { kind: 'beacon', need: 1 }, pay: 600 },
 ];
 
-// Flavour lines for the discovery log, keyed by what was found.
+// Flavour lines for the discovery log, keyed by what was found. Enough
+// variants per kind that a busy log never repeats itself in one frame.
 export const DISCOVERY_LINES = {
   ore: [
     'Veins of raw ore glint under the rover lamps — worth hauling home.',
     'The drill bites clean. This seam runs deep and rich.',
+    'The seam runs straight as a plumb line — easy digging, good ore.',
+    'Rust-red strata, heavy with metal. The hold will ride lower tonight.',
   ],
   data: [
     'Old survey beacons still ping here. Their data is intact.',
     'A weather station, long dead, gives up its archive.',
+    'A crashed probe, older than the Guild, still guards its memory core.',
+    'Signal ghosts in the static resolve into clean, saleable charts.',
   ],
   relic: [
     'Something older than the Guild lies half-buried in the dust.',
     'It hums when touched. Nobody on the ship wants to hold it long.',
+    'The dig team goes quiet when the shape clears. Then the cheering starts.',
+    'Whatever built this was not in a hurry — and neither are we, lifting it out.',
   ],
   anomaly: [
     'Instruments disagree about what is in front of us. Logging it anyway.',
     'The readings make no sense, which is exactly why they matter.',
+    'Every sensor reports a different sky. The log keeps all four versions.',
+    'It should not be there. It is there. That is the whole report.',
   ],
   beacon: [
     'A shard of the Ancient Beacon. It is warm, and it knows the way home.',
     'The shard slots into the chart like it was always meant to be there.',
+    'Three shards, one chart. The Beacon remembers being whole.',
   ],
   planet: [
     'First boots on this world. The Guild flag goes up.',
     'New world, new name on the chart. That never gets old.',
+    'The landing struts settle into dust no one has ever disturbed.',
+    'Another horizon nobody in the Guild has seen before today.',
+    'The chart takes one more world. The surveyor takes a moment.',
   ],
 };
 
+// The last line served per kind, so a busy log never repeats itself
+// back-to-back — two finds of the same kind always read differently.
+const lastLineIndex = {};
+
 export function discoveryLine(kind, rng) {
   const lines = DISCOVERY_LINES[kind] || DISCOVERY_LINES.planet;
-  return lines[Math.floor(rng() * lines.length)];
+  let idx = Math.floor(rng() * lines.length);
+  if (lines.length > 1 && idx === lastLineIndex[kind]) {
+    idx = (idx + 1) % lines.length;
+  }
+  lastLineIndex[kind] = idx;
+  return lines[idx];
 }

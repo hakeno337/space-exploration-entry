@@ -296,7 +296,7 @@ function updateFly(dt) {
     } else {
       game.survey.scanProgress += dt / SHIP.scanTime;
       if (game.survey.scanProgress >= 1) {
-        const done = finishScan(game.survey, game.sector, p, mulberry32(p.terrainSeed));
+        const done = finishScan(game.survey, game.sector, p, mulberry32(p.terrainSeed), game.ship);
         game.survey.scanTarget = null;
         game.survey.scanProgress = 0;
         if (done) {
@@ -332,6 +332,13 @@ let fpsFrames = 0;
 let fpsTime = 0;
 
 function frame(now) {
+  if (shot) {
+    // Screenshot mode: the staged scene (see shots.js) is frozen — render
+    // it exactly as staged instead of playing it forward.
+    renderGame(ctx, game, input);
+    requestAnimationFrame(frame);
+    return;
+  }
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   game.realDt = dt;

@@ -4,7 +4,7 @@ import { SHIP, ECONOMY } from './config.js';
 import { CONTRACT_DEFS, discoveryLine } from './names.js';
 import { countSurveyed, relicNameFor } from './world.js';
 import { mulberry32 } from './rng.js';
-import { cargoMultiplier } from './ship.js';
+import { cargoMultiplier, maxFuel } from './ship.js';
 
 export function createSurveyState(sector) {
   return {
@@ -28,23 +28,41 @@ export function showToast(survey, text, now) {
   survey.toastUntil = now + 3.2;
 }
 
-function logDiscovery(survey, planet, kind, rng) {
+function logDiscovery(survey, planet, kind, rng, extra) {
   const title = kind === 'beacon' ? `Beacon Shard — ${planet.name}`
     : kind === 'relic' ? `${relicNameFor(planet)} — ${planet.name}`
     : kind === 'anomaly' ? `${planet.anomaly} — ${planet.name}`
     : `${planet.name} surveyed`;
-  addLogEntry(survey, title, discoveryLine(kind, rng));
+  addLogEntry(survey, title, discoveryLine(kind, rng) + (extra ? ` ${extra}` : ''));
+}
+
+// An anomaly is not just a log line: it pays out in the moment, so a
+// discovery visibly changes what the ship can do next. One seeded boon
+// per anomaly world — fuel siphoned, a data cache, or a Guild bounty.
+function anomalyBoon(planet, ship, rng) {
+  if (!ship) return '';
+  const pick = Math.floor(rng() * 3);
+  if (pick === 0) {
+    ship.fuel = Math.min(maxFuel(ship), ship.fuel + 14);
+    return `The ${planet.anomaly} bleeds plasma the scoops can use: +14 fuel siphoned.`;
+  }
+  if (pick === 1) {
+    ship.data += 2;
+    return `The ${planet.anomaly} gives up its archive: +2 data cached aboard.`;
+  }
+  ship.credits += 60;
+  return `The Guild pays a bounty for the ${planet.anomaly} reading: +60 cr.`;
 }
 
 // A scan reveals a planet's yields and logs anomalies. It takes a held
 // channel, so scanning in the open is a small risk-free commitment.
-export function finishScan(survey, sector, planet, rng) {
+export function finishScan(survey, sector, planet, rng, ship) {
   if (planet.scanned) return false;
   planet.scanned = true;
   survey.stats.scanned += 1;
   if (planet.anomaly) {
     survey.stats.anomaliesLogged += 1;
-    logDiscovery(survey, planet, 'anomaly', rng);
+    logDiscovery(survey, planet, 'anomaly', rng, anomalyBoon(planet, ship, rng));
   } else {
     logDiscovery(survey, planet, 'planet', rng);
   }
@@ -93,6 +111,22 @@ export function bankHaul(survey, sector, ship, planet, haul, rng) {
 export function acceptContract(survey, id) {
   const c = survey.contracts.find((x) => x.id === id);
   if (c && !c.accepted) c.accepted = true;
+}
+
+// Progress toward one contract's goal, for the board's counters — the
+// same measures checkContracts judges by, so the numbers never disagree.
+export function contractProgress(survey, sector, c, ship) {
+  const g = c.goal;
+  let cur = 0;
+  if (g.kind === 'surveyOuter') cur = survey.stats.outerSurveyed;
+  else if (g.kind === 'ore') cur = survey.stats.oreMined;
+  else if (g.kind === 'scanType') cur = countScannedOfTypes(sector, g.types);
+  else if (g.kind === 'relic') cur = survey.stats.relicsFound;
+  else if (g.kind === 'anomaly') cur = survey.stats.anomaliesLogged;
+  else if (g.kind === 'landType') cur = countLandedOfTypes(sector, g.types);
+  else if (g.kind === 'surveyPct') cur = countSurveyed(sector).pct;
+  else if (g.kind === 'beacon') cur = ship ? ship.beaconShards : 0;
+  return { current: Math.min(cur, g.need), need: g.need };
 }
 
 export function checkContracts(survey, sector, ship) {
